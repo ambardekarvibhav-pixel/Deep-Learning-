@@ -1,0 +1,420 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>Gradient Descent Optimizers — 3D Error Surface</title>
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<style>
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0; padding: 0;
+    background: #0c0e11;
+    color: #e8e6df;
+    font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  }
+  #wrap {
+    max-width: 900px;
+    margin: 0 auto;
+    padding: 24px 20px 40px;
+  }
+  h1 {
+    font-size: 18px;
+    font-weight: 600;
+    margin: 0 0 4px;
+  }
+  #subtitle {
+    font-size: 13px;
+    color: #9a9890;
+    margin: 0 0 16px;
+  }
+  #canvas-holder {
+    width: 100%;
+    height: 520px;
+    border-radius: 10px;
+    overflow: hidden;
+    background: linear-gradient(180deg, #12151a 0%, #0c0e11 100%);
+    border: 1px solid #23262c;
+    position: relative;
+  }
+  #canvas-holder canvas { display: block; }
+  #hint {
+    position: absolute;
+    bottom: 10px;
+    left: 12px;
+    font-size: 11px;
+    color: #6e6c66;
+    pointer-events: none;
+  }
+  #progress {
+    position: absolute;
+    top: 10px;
+    right: 14px;
+    font-size: 12px;
+    color: #9a9890;
+    font-variant-numeric: tabular-nums;
+  }
+  #legend {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 14px;
+    margin-top: 14px;
+  }
+  .legend-item {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 12.5px;
+    color: #c7c5bc;
+    cursor: pointer;
+    user-select: none;
+  }
+  .legend-item.off { color: #5c5b56; }
+  .legend-item input { cursor: pointer; }
+  .swatch {
+    width: 9px; height: 9px;
+    border-radius: 2px;
+    display: inline-block;
+  }
+  #controls {
+    display: flex;
+    gap: 8px;
+    align-items: center;
+    margin-top: 14px;
+  }
+  button {
+    font-size: 13px;
+    padding: 6px 14px;
+    border-radius: 7px;
+    border: 1px solid #33363c;
+    background: #1b1e23;
+    color: #e8e6df;
+    cursor: pointer;
+  }
+  button:hover { background: #23262c; }
+  .toggle-label {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 12.5px;
+    color: #c7c5bc;
+    margin-left: 6px;
+    cursor: pointer;
+    user-select: none;
+  }
+</style>
+</head>
+<body>
+<div id="wrap">
+  <h1>Loss surface descent — all optimizers</h1>
+  <p id="subtitle">f(x, z) = 0.15x&sup2; + 1.2z&sup2; &mdash; six gradient descent variants racing to the minimum. Drag to rotate, scroll to zoom.</p>
+
+  <div id="canvas-holder">
+    <div id="progress">0%</div>
+    <div id="hint">drag to rotate · scroll to zoom</div>
+  </div>
+
+  <div id="legend"></div>
+
+  <div id="controls">
+    <button id="playBtn">Pause</button>
+    <button id="resetBtn">Restart</button>
+    <label class="toggle-label"><input type="checkbox" id="autoRotateChk" checked> Auto-rotate</label>
+  </div>
+</div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script src="https://unpkg.com/three@0.128.0/examples/js/controls/OrbitControls.js"></script>
+<script>
+const OPTIMIZERS = [
+  { key: 'gd',       label: 'Gradient descent', color: 0x2a78d6 },
+  { key: 'momentum', label: 'Momentum',         color: 0xeb6834 },
+  { key: 'nag',      label: 'Nesterov (NAG)',   color: 0x1baf7a },
+  { key: 'adagrad',  label: 'AdaGrad',          color: 0xeda100 },
+  { key: 'rmsprop',  label: 'RMSProp',          color: 0xe87ba4 },
+  { key: 'adam',     label: 'Adam',             color: 0x9b5de5 },
+];
+
+// Loss surface: an elongated bowl (a "ravine"), f(x,z) = 0.15x^2 + 1.2z^2
+const A = 0.15, B = 1.2;
+function heightAt(x, z) { return A * x * x + B * z * z; }
+function gradAt(x, z) { return [2 * A * x, 2 * B * z]; }
+
+function computeTrajectory(kind, steps) {
+  let x = 2.6, z = 2.3;
+  let vx = 0, vz = 0;
+  let mx = 0, mz = 0, vvx = 0, vvz = 0;
+  let gx2 = 0, gz2 = 0;
+  let eb2x = 0, eb2z = 0;
+  const b1 = 0.9, b2 = 0.999, eps = 1e-8;
+  const pts = [[x, z]];
+  for (let i = 1; i <= steps; i++) {
+    const [gx, gz] = gradAt(x, z);
+    if (kind === 'gd') {
+      const lr = 0.35;
+      x -= lr * gx; z -= lr * gz;
+    } else if (kind === 'momentum') {
+      const lr = 0.12, gamma = 0.85;
+      vx = gamma * vx + lr * gx;
+      vz = gamma * vz + lr * gz;
+      x -= vx; z -= vz;
+    } else if (kind === 'nag') {
+      const lr = 0.12, gamma = 0.85;
+      const [lgx, lgz] = gradAt(x - gamma * vx, z - gamma * vz);
+      vx = gamma * vx + lr * lgx;
+      vz = gamma * vz + lr * lgz;
+      x -= vx; z -= vz;
+    } else if (kind === 'adagrad') {
+      const lr = 1.2;
+      gx2 += gx * gx; gz2 += gz * gz;
+      x -= (lr * gx) / (Math.sqrt(gx2) + eps);
+      z -= (lr * gz) / (Math.sqrt(gz2) + eps);
+    } else if (kind === 'rmsprop') {
+      const lr = 0.3, beta = 0.9;
+      eb2x = beta * eb2x + (1 - beta) * gx * gx;
+      eb2z = beta * eb2z + (1 - beta) * gz * gz;
+      x -= (lr * gx) / (Math.sqrt(eb2x) + eps);
+      z -= (lr * gz) / (Math.sqrt(eb2z) + eps);
+    } else if (kind === 'adam') {
+      const lr = 0.35;
+      mx = b1 * mx + (1 - b1) * gx;
+      mz = b1 * mz + (1 - b1) * gz;
+      vvx = b2 * vvx + (1 - b2) * gx * gx;
+      vvz = b2 * vvz + (1 - b2) * gz * gz;
+      const mxh = mx / (1 - Math.pow(b1, i));
+      const mzh = mz / (1 - Math.pow(b1, i));
+      const vxh = vvx / (1 - Math.pow(b2, i));
+      const vzh = vvz / (1 - Math.pow(b2, i));
+      x -= (lr * mxh) / (Math.sqrt(vxh) + eps);
+      z -= (lr * mzh) / (Math.sqrt(vzh) + eps);
+    }
+    pts.push([x, z]);
+  }
+  return pts;
+}
+
+const GRID_N = 60;
+const HALF = 3.4;
+const HEIGHT_SCALE = 2.0;
+
+function buildSurfaceGeometry() {
+  const geometry = new THREE.BufferGeometry();
+  const positions = [];
+  const colors = [];
+  const indices = [];
+
+  let maxH = 0;
+  const heights = [];
+  for (let i = 0; i <= GRID_N; i++) {
+    const row = [];
+    for (let j = 0; j <= GRID_N; j++) {
+      const x = -HALF + (2 * HALF * i) / GRID_N;
+      const z = -HALF + (2 * HALF * j) / GRID_N;
+      const h = heightAt(x, z);
+      row.push(h);
+      if (h > maxH) maxH = h;
+    }
+    heights.push(row);
+  }
+
+  const low = new THREE.Color(0x123a5e);
+  const mid = new THREE.Color(0x1f8f6e);
+  const high = new THREE.Color(0xd97757);
+
+  for (let i = 0; i <= GRID_N; i++) {
+    for (let j = 0; j <= GRID_N; j++) {
+      const x = -HALF + (2 * HALF * i) / GRID_N;
+      const z = -HALF + (2 * HALF * j) / GRID_N;
+      const h = heights[i][j];
+      positions.push(x, (h / maxH) * HEIGHT_SCALE, z);
+
+      const t = h / maxH;
+      const c = new THREE.Color();
+      if (t < 0.5) c.lerpColors(low, mid, t / 0.5);
+      else c.lerpColors(mid, high, (t - 0.5) / 0.5);
+      colors.push(c.r, c.g, c.b);
+    }
+  }
+
+  for (let i = 0; i < GRID_N; i++) {
+    for (let j = 0; j < GRID_N; j++) {
+      const a = i * (GRID_N + 1) + j;
+      const b = a + 1;
+      const c = a + (GRID_N + 1);
+      const d = c + 1;
+      indices.push(a, c, b, b, c, d);
+    }
+  }
+
+  geometry.setIndex(indices);
+  geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geometry.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
+  geometry.computeVertexNormals();
+  return { geometry, maxH };
+}
+
+// ---------- Scene setup ----------
+const mount = document.getElementById('canvas-holder');
+const width = mount.clientWidth;
+const height = 520;
+
+const scene = new THREE.Scene();
+
+const camera = new THREE.PerspectiveCamera(42, width / height, 0.1, 100);
+camera.position.set(6.6, 5.4, 6.6);
+camera.lookAt(0, 0.6, 0);
+
+const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+renderer.setSize(width, height);
+mount.appendChild(renderer.domElement);
+
+const controls = new THREE.OrbitControls(camera, renderer.domElement);
+controls.target.set(0, 0.6, 0);
+controls.enableDamping = true;
+controls.dampingFactor = 0.08;
+controls.autoRotate = true;
+controls.autoRotateSpeed = 0.9;
+controls.minDistance = 4;
+controls.maxDistance = 20;
+controls.update();
+
+const hemi = new THREE.HemisphereLight(0xffffff, 0x22262b, 1.1);
+scene.add(hemi);
+const dir = new THREE.DirectionalLight(0xffffff, 0.9);
+dir.position.set(4, 6, 3);
+scene.add(dir);
+
+const { geometry, maxH } = buildSurfaceGeometry();
+const material = new THREE.MeshStandardMaterial({
+  vertexColors: true,
+  side: THREE.DoubleSide,
+  roughness: 0.75,
+  metalness: 0.05,
+  flatShading: false,
+  transparent: true,
+  opacity: 0.92,
+});
+const mesh = new THREE.Mesh(geometry, material);
+scene.add(mesh);
+
+const wireGeo = new THREE.WireframeGeometry(geometry);
+const wireMat = new THREE.LineBasicMaterial({ color: 0x000000, transparent: true, opacity: 0.06 });
+scene.add(new THREE.LineSegments(wireGeo, wireMat));
+
+const STEPS = 46;
+const trajectories = {};
+const lines = {};
+const balls = {};
+const visible = {};
+
+OPTIMIZERS.forEach((o) => {
+  visible[o.key] = true;
+  const traj = computeTrajectory(o.key, STEPS);
+  trajectories[o.key] = traj;
+
+  const linePositions = new Float32Array(traj.length * 3);
+  traj.forEach(([x, z], idx) => {
+    const h = (heightAt(x, z) / maxH) * HEIGHT_SCALE + 0.03;
+    linePositions[idx * 3] = x;
+    linePositions[idx * 3 + 1] = h;
+    linePositions[idx * 3 + 2] = z;
+  });
+  const lineGeo = new THREE.BufferGeometry();
+  lineGeo.setAttribute('position', new THREE.BufferAttribute(linePositions, 3));
+  lineGeo.setDrawRange(0, 1);
+  const lineMat = new THREE.LineBasicMaterial({ color: o.color });
+  const line = new THREE.Line(lineGeo, lineMat);
+  scene.add(line);
+  lines[o.key] = line;
+
+  const ballGeo = new THREE.SphereGeometry(0.09, 20, 20);
+  const ballMat = new THREE.MeshStandardMaterial({ color: o.color, roughness: 0.4 });
+  const ball = new THREE.Mesh(ballGeo, ballMat);
+  const [x0, z0] = traj[0];
+  ball.position.set(x0, (heightAt(x0, z0) / maxH) * HEIGHT_SCALE + 0.06, z0);
+  scene.add(ball);
+  balls[o.key] = ball;
+});
+
+// ---------- Legend ----------
+const legendEl = document.getElementById('legend');
+OPTIMIZERS.forEach((o) => {
+  const label = document.createElement('label');
+  label.className = 'legend-item';
+  const hex = '#' + o.color.toString(16).padStart(6, '0');
+  label.innerHTML =
+    '<input type="checkbox" checked style="accent-color:' + hex + '">' +
+    '<span class="swatch" style="background:' + hex + '"></span>' + o.label;
+  const input = label.querySelector('input');
+  input.addEventListener('change', () => {
+    visible[o.key] = input.checked;
+    lines[o.key].visible = input.checked;
+    balls[o.key].visible = input.checked;
+    label.classList.toggle('off', !input.checked);
+  });
+  legendEl.appendChild(label);
+});
+
+// ---------- Controls ----------
+let playing = true;
+let step = 0;
+let frameCount = 0;
+const FRAMES_PER_STEP = 6;
+const progressEl = document.getElementById('progress');
+
+const playBtn = document.getElementById('playBtn');
+playBtn.addEventListener('click', () => {
+  playing = !playing;
+  playBtn.textContent = playing ? 'Pause' : 'Play';
+});
+
+document.getElementById('resetBtn').addEventListener('click', () => {
+  step = 0;
+  frameCount = 0;
+  OPTIMIZERS.forEach((o) => {
+    lines[o.key].geometry.setDrawRange(0, 1);
+    const [x0, z0] = trajectories[o.key][0];
+    const h0 = (heightAt(x0, z0) / maxH) * HEIGHT_SCALE;
+    balls[o.key].position.set(x0, h0 + 0.06, z0);
+  });
+  progressEl.textContent = '0%';
+});
+
+document.getElementById('autoRotateChk').addEventListener('change', (e) => {
+  controls.autoRotate = e.target.checked;
+});
+
+function animate() {
+  requestAnimationFrame(animate);
+  controls.update();
+
+  if (playing) {
+    frameCount++;
+    if (frameCount >= FRAMES_PER_STEP) {
+      frameCount = 0;
+      if (step < STEPS) {
+        step += 1;
+        OPTIMIZERS.forEach((o) => {
+          lines[o.key].geometry.setDrawRange(0, step + 1);
+          const [x, z] = trajectories[o.key][step];
+          const h = (heightAt(x, z) / maxH) * HEIGHT_SCALE;
+          balls[o.key].position.set(x, h + 0.06, z);
+        });
+        progressEl.textContent = Math.round((step / STEPS) * 100) + '%';
+      }
+    }
+  }
+
+  renderer.render(scene, camera);
+}
+animate();
+
+window.addEventListener('resize', () => {
+  const w = mount.clientWidth;
+  renderer.setSize(w, height);
+  camera.aspect = w / height;
+  camera.updateProjectionMatrix();
+});
+</script>
+</body>
+</html>
